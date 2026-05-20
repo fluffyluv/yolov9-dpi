@@ -1,15 +1,5 @@
 #! /usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
-YOLOv9 -> TACHY compile pipeline (Windows v2).
-
-``compile_linux.py`` 와 동일: PyPI ``tachy_compiler`` 를 ``python -m`` 으로 호출.
-
-기존 ``compile_windows.py``(로컬 TACHY-Compiler 경로)는 건드리지 않고 이 파일만 사용.
-
-실행 위치와 무관하게, 스크립트가 있는 ``compile/`` 폴더로 ``chdir`` 하여
-``../runs/train/...``, ``./optional/...`` 경로가 Linux 스크립트와 같게 동작한다.
-"""
 
 from __future__ import annotations
 
@@ -24,8 +14,8 @@ from pathlib import Path
 #######################################################
 ################### User Settings #####################
 #######################################################
-PRE_PARAM_DIR = "../runs/train/bsnet-t6/weights"
-OPT_PARAM_DIR = "../runs/train/bsnet-t-op6/weights"
+PRE_PARAM_DIR = "../runs/train/bsnet-t/weights"
+OPT_PARAM_DIR = "../runs/train/bsnet-t-o/weights"
 # OPT_PARAM_DIR = "../runs/train/bsnet-t-op/weights"
 
 ONNX_INPUT_SHAPE = "1 3 256 416"  # (B,C,H,W)

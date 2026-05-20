@@ -1,15 +1,5 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
-setup_compile_v2.py
-
-Windows setup helper for the compile pipeline.
-
-This version is a minimal refactor of env_setup/window/setup_compile.py.
-It only copies the local repo `utils/` folder into `compile/utils`.
-
-The old `setup_compile.py` is kept as a reference and is not modified.
-"""
 
 from __future__ import annotations
 
@@ -62,11 +52,13 @@ def main() -> int:
             path.unlink()
 
     if target_utils.exists() and not args.force:
-        log(f"[SKIP] {target_utils} already exists (use --force to overwrite)")
-        print("[DONE] setup_compile finished. Only utils copy is needed.")
-        return 0
+        if target_utils.is_dir() and not target_utils.is_symlink():
+            log(f"[SKIP] {target_utils} already exists (use --force to overwrite)")
+            print("[DONE] setup_compile finished. Only utils copy is needed.")
+            return 0
+        log(f"[INFO] {target_utils} exists as a file or symlink placeholder, replacing...")
 
-    if target_utils.exists():
+    if target_utils.exists() or target_utils.is_symlink():
         remove_path(target_utils)
 
     target_utils.parent.mkdir(parents=True, exist_ok=True)
