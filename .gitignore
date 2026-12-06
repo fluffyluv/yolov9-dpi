@@ -6,3 +6,19 @@
 ## Ignore directories ###
 __pycache__/
 
+# Local environments, datasets, training outputs and credentials.
+.venv/
+venv/
+runs/
+wandb/
+datasets/
+weights/
+*.pt
+*.pth
+*.onnx
+*.ub
+.env
+.env.*
+.private/
+*.log
+
