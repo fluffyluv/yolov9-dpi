@@ -10,7 +10,7 @@ __pycache__/
 .venv/
 venv/
 runs/
-wandb/
+/wandb/
 datasets/
 weights/
 *.pt

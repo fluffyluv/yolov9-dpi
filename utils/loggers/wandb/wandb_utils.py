@@ -173,6 +173,8 @@ class WandbLogger():
                                         id=run_id,
                                         allow_val_change=True) if not wandb.run else wandb.run
         if self.wandb_run:
+            # External launchers may initialize the dedicated run first.
+            self.wandb_run.config.update(vars(opt), allow_val_change=True)
             if self.job_type == 'Training':
                 if opt.upload_dataset:
                     if not opt.resume:
