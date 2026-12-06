@@ -1,0 +1,49 @@
+#!/usr/bin/env python3
+"""Run explicit SDK layer/block/runtime stages for prepared BSNet ONNX exports."""
+import argparse
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+from fix_transpose_padding import fix
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--deploy', type=Path, required=True)
+    p.add_argument('--output', type=Path, required=True)
+    p.add_argument('--util-dir', type=Path, required=True)
+    args = p.parse_args()
+    root = args.output.resolve()
+    root.mkdir(parents=True, exist_ok=False)
+    reports = {}
+    for part in ('eval', 'comp'):
+        reports[part] = fix(args.deploy / f'{part}.onnx', root / f'{part}.onnx')
+    (root / 'equivalence.json').write_text(json.dumps(reports, indent=2))
+
+    def run(module, *parts):
+        command = [sys.executable, '-m', module, *map(str, parts)]
+        print('RUN', command, flush=True)
+        subprocess.run(command, cwd=root, check=True)
+
+    for part in ('eval', 'comp'):
+        run('tachy_compiler.compiler.lint', root / f'{part}.onnx')
+        subprocess.run([sys.executable, str(Path(__file__).with_name('onnx_bsnet_to_tachy.py')),
+                        str(root / f'{part}.onnx'), str(root / f'{part}.tachy')], cwd=root, check=True)
+        common = ['1', '256', '416', '3', '--default_pad_order=up_left',
+                  '--default_pad_mode=dynamic', '--strategy_gap=serial',
+                  '--logit_order', '5', '3', '0', '4', '2', '1',
+                  f'--work_dir={root / (part+"_work")}',
+                  f'--fc_out={args.util_dir / "fc.out"}',
+                  f'--block_4bit_out={args.util_dir / "block_4bit.out"}']
+        if part == 'comp':
+            common.append(f'--ref_file={root / "eval.tachy"}')
+        run('tachy_compiler.compiler.tachy_block', root / f'{part}.tachy',
+            root / f'{part}_block.tachy', *common)
+    run('tachy_compiler.compiler.runtime', root / 'comp_block.tachy', root / 'runtime')
+    print('COMPILE_FINISHED', root, flush=True)
+
+
+if __name__ == '__main__':
+    main()
