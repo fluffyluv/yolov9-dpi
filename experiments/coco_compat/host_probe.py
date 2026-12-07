@@ -109,6 +109,7 @@ def main():
     p.add_argument('--black-reference',type=Path)
     p.add_argument('--alternate-input',type=Path)
     p.add_argument('--alternate-reference',type=Path)
+    p.add_argument('--panel-manifest',type=Path)
     p.add_argument('--output',type=Path,required=True)
     p.add_argument('--client-reorder',action='store_true',
                    help='Receive raw FP16 and use the SDK Python reorder instead of native firmware reorder')
@@ -199,6 +200,11 @@ def main():
                 return result
             engine._set_input=set_input_then_wait
         report['output_shapes']=engine.output_shape
+        if a.panel_manifest:
+            from run_reference_panel import run_panel
+            report['reference_panel']=run_panel(engine,a.panel_manifest,a.output)
+            report['success']=True
+            return
         image=np.load(a.input) if a.input else np.zeros((256,416,3),np.uint8)
         if image.ndim != 3 or image.dtype not in (np.dtype('uint8'),np.dtype('float32')) or not np.isfinite(image).all():
             raise ValueError('Expected finite HWC pixels (uint8) or preprocessed features (float32)')

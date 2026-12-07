@@ -34,10 +34,15 @@ def main():
                 errors.append({'seed':seed,'head':i,'max_absolute_error':float((got-ref).abs().max()),
                                'relative_l2':float(torch.linalg.vector_norm(got-ref)/(torch.linalg.vector_norm(ref)+1e-9))})
     names=['box8','box16','box32','cls8','cls16','cls32']
+    verify_heads=RawHeads(verify).eval()
     for label,net in [('eval',verify),('comp',comp)]:
         torch.save(net,a.output/(label+'.pt'))
         original=a.output/(label+'.original.onnx')
-        torch.onnx.export(RawHeads(net),torch.zeros(1,3,256,416),str(original),opset_version=18,
+        # ONNX export restores the top-level module mode afterwards. A newly
+        # constructed wrapper otherwise defaults to train and flips every BN
+        # in its previously eval-mode child when the exporter returns.
+        heads=verify_heads if label=='eval' else RawHeads(net).eval()
+        torch.onnx.export(heads,torch.zeros(1,3,256,416),str(original),opset_version=18,
                           dynamo=False,input_names=['images'],output_names=names)
         lower(original,a.output/(label+'.onnx'))
     im=cv2.imread(str(a.input_image));h,w=im.shape[:2];ratio=min(256/h,416/w)
@@ -45,16 +50,29 @@ def main():
     rgb=np.full((256,416,3),114,np.uint8);rgb[top:top+rh,left:left+rw]=cv2.resize(im,(rw,rh))[:,:,::-1]
     np.save(a.output/'input_rgb.npy',rgb)
     x=torch.from_numpy(rgb.transpose(2,0,1).copy()).unsqueeze(0).float()/255
+    import onnxruntime as ort
+    opts=ort.SessionOptions();opts.intra_op_num_threads=2
+    exported=ort.InferenceSession(str(a.output/'eval.onnx'),opts,providers=['CPUExecutionProvider'])
+    reference_checks=[]
     with torch.no_grad():
         for name,inp in [('gpu_reference',x),('gpu_black_reference',torch.zeros_like(x))]:
-            np.savez(a.output/(name+'.npz'),**{f'head{i}':v.numpy() for i,v in enumerate(RawHeads(verify)(inp))})
+            if any(m.training for m in verify_heads.modules()):
+                raise RuntimeError('Evaluation wrapper left eval mode during ONNX export')
+            ref=[v.numpy() for v in verify_heads(inp)]
+            actual=exported.run(names,{'images':inp.numpy()})
+            for i,(expected,got) in enumerate(zip(ref,actual,strict=True)):
+                np.testing.assert_allclose(got,expected,atol=.002,rtol=.001)
+                reference_checks.append({'input':name,'head':names[i],
+                    'max_absolute_error':float(np.max(np.abs(got-expected))),
+                    'relative_l2':float(np.linalg.norm(got-expected)/(np.linalg.norm(expected)+1e-9))})
+            np.savez(a.output/(name+'.npz'),**{f'head{i}':v for i,v in enumerate(ref)})
     (a.output/'decode.json').write_text(json.dumps({'names':['person','banner','chair','table_leg'],
        'reg_max':16,'strides':[8,16,32],'raw_order':names,'input_hwc':[256,416,3],
        'validation_image':str(a.input_image),'confidence':.25,'nms_iou':.5},indent=2))
     (a.output/'verification.json').write_text(json.dumps({'source_basic':str(a.basic),'source_opt':str(a.opt),
        'bake':'exact PyTorch training transform, not NumPy approximation',
        'code_commit':subprocess.check_output(['git','-C',str(Path(__file__).resolve().parents[1]),'rev-parse','HEAD'],text=True).strip(),
-       'training_vs_baked':errors},indent=2))
+       'training_vs_baked':errors,'eval_references_vs_onnx':reference_checks},indent=2))
     (a.output/'complete.json').write_text(json.dumps({'export':True,'training_repeated':False}))
     print('EXPORT_COMPLETE',a.output,flush=True)
 

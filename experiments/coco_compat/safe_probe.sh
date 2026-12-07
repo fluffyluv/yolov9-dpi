@@ -35,6 +35,9 @@ if [[ -n ${TACHY_ALTERNATING_CYCLES:-} ]]; then EXTRA_ARGS+=(--alternating-cycle
 if [[ -f "$TASK/candidate/alternate_rgb.npy" ]]; then
   EXTRA_ARGS+=(--alternate-input "$TASK/candidate/alternate_rgb.npy" --alternate-reference "$TASK/candidate/alternate_reference.npz")
 fi
+if [[ -f "$TASK/panel/manifest.json" ]]; then
+  EXTRA_ARGS+=(--panel-manifest "$TASK/panel/manifest.json")
+fi
 cd "$SDK"
 ./bin/select_npu_bundle --verify
 finish() {
