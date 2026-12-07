@@ -18,12 +18,15 @@ def main():
     p.add_argument('--reference',type=Path)
     p.add_argument('--black-reference',type=Path)
     p.add_argument('--output',type=Path,required=True)
+    p.add_argument('--client-reorder',action='store_true',
+                   help='Receive raw FP16 and use the SDK Python reorder instead of native firmware reorder')
     p.add_argument('--hard-exit-after-report',action='store_true',
                    help='Only inside the restoring wrapper: skip runtime destructor RPCs after report is durable')
     a=p.parse_args()
     import tachy_rt.core.functions as rt
     report={'firmware':str(a.firmware),'model':str(a.model),'host_mode':True,
             'model_sha256':hashlib.sha256(a.model.read_bytes()).hexdigest(),
+            'output_reorder':'python-client' if a.client_reorder else 'native-server',
             'standalone_ub_model_tested':False,'success':False}
     a.output.mkdir(parents=True,exist_ok=False)
     made=saved=False
@@ -46,7 +49,7 @@ def main():
         config={'global':{'name':name,'data_type':rt.DTYPE_FLOAT16,'buf_num':1,
                            'max_batch':1,'npu_mask':1},
                 'input':[{'method':rt.INPUT_FMT_BINARY,'std':1.,'mean':0.}],
-                'output':{'reorder':True}}
+                'output':{'reorder':not a.client_reorder}}
         made=rt.make_instance(itf,name,name,'frame_split',config)
         if not made:raise RuntimeError('Make instance failed: '+str(rt.get_last_error_code()))
         ok,engine=rt.connect_instance(itf,name)

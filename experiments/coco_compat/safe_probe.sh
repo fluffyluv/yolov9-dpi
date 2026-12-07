@@ -11,6 +11,8 @@ case "$MODE" in
 esac
 [[ -r "${ARGS[1]}" ]]
 [[ ! -e "$TASK/${MODE}_result" ]] || { echo 'Output already exists; preserve prior evidence.' >&2;exit 2; }
+EXTRA_ARGS=()
+if [[ ${TACHY_CLIENT_REORDER:-0} == 1 ]]; then EXTRA_ARGS+=(--client-reorder); fi
 cd "$SDK"
 ./bin/select_npu_bundle --verify
 finish() {
@@ -25,4 +27,4 @@ finish() {
 trap finish EXIT
 python3 "$SDK/tools/npu_boot_state.py" --sdk-root "$SDK" --invalidate
 sudo -n timeout -k 5s 180s "$TASK/venv/bin/python" -u "$TASK/host_probe.py" \
-  --firmware "$TASK/host_firmware" "${ARGS[@]}" --output "$TASK/${MODE}_result" --hard-exit-after-report
+  --firmware "$TASK/host_firmware" "${ARGS[@]}" --output "$TASK/${MODE}_result" --hard-exit-after-report "${EXTRA_ARGS[@]}"
