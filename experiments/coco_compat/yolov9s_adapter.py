@@ -1,5 +1,6 @@
 """Model A YOLOv9s -> DDesigner adapter; original checkpoint stays unchanged."""
 from copy import deepcopy
+import math
 import torch
 from torch import nn
 from ddesigner_api.pytorch.xwn import torch_nn as xnn
@@ -24,7 +25,30 @@ class AverageConv(nn.Module):
         return self.cv1(self.average(x))
 
 
-def adapt(source):
+ADAPTER_STEPS = frozenset({'activation', 'average', 'upsample', 'convs', 'repconv'})
+
+
+class ApproxSiLU(nn.Module):
+    """Piecewise linear SiLU oracle. Not a lowered or compiled NPU operator."""
+    def __init__(self, knots):
+        super().__init__()
+        if len(knots) < 3 or any(a >= b for a,b in zip(knots,knots[1:])) or not knots[0]<0<knots[-1]:
+            raise ValueError('Use sorted, distinct SiLU knots spanning zero')
+        values = [0., *(x/(1+math.exp(-x)) for x in knots[1:-1]), knots[-1]]
+        slopes = [0., *((b-a)/(q-p) for a,b,p,q in zip(values,values[1:],knots,knots[1:])), 1.]
+        self.hinges = tuple((k,s-t) for k,s,t in zip(knots,slopes[1:],slopes))
+
+    def forward(self, x):
+        return sum(weight * torch.relu(x-knot) for knot,weight in self.hinges)
+
+
+def adapt(source, *, steps=ADAPTER_STEPS, activation_factory=None):
+    """Default is the full adapter. Subsets are software ablation controls."""
+    steps = frozenset(steps)
+    if steps - ADAPTER_STEPS:
+        raise ValueError(f'Unknown adaptation steps: {sorted(steps - ADAPTER_STEPS)}')
+    if activation_factory is None:
+        activation_factory = lambda: nn.LeakyReLU(.125, inplace=False)
     model = deepcopy(source).float().cpu().eval()
     original = {k: v.detach().clone() for k, v in model.state_dict().items()}
     original_parameters = sum(p.numel() for p in model.parameters())
@@ -33,15 +57,15 @@ def adapt(source):
     act_paths = []
     for path, parent in list(model.named_modules()):
         for name, child in list(parent.named_children()):
-            if isinstance(child, nn.SiLU):
-                setattr(parent, name, nn.LeakyReLU(.125, inplace=False))
+            if 'activation' in steps and isinstance(child, nn.SiLU):
+                setattr(parent, name, activation_factory())
                 act_paths.append(path+'.'+name)
     average_indices, upsample_indices = [], []
     for i, block in enumerate(model.model):
-        if type(block).__name__ == 'AConv':
+        if 'average' in steps and type(block).__name__ == 'AConv':
             new = AverageConv(block)
             average_indices.append(i)
-        elif isinstance(block, nn.Upsample):
+        elif 'upsample' in steps and isinstance(block, nn.Upsample):
             # Source route points at the previous block's output; derive channels
             # from the actual YOLOv9s structure rather than assuming v5 sizes.
             channels = 256 if i == 10 else 192 if i == 13 else None
@@ -55,7 +79,8 @@ def adapt(source):
             if hasattr(block, name):
                 setattr(new, name, getattr(block, name))
         model.model[i] = new
-    convert_convs(model, transform=False)
+    if 'convs' in steps:
+        convert_convs(model, transform=False)
     # Confirm every original state tensor survived (including all four classes).
     current = model.state_dict()
     missing = [k for k, v in original.items()
@@ -65,17 +90,18 @@ def adapt(source):
     # Resolve reparameterizable parallel Conv+BN branches before QAT. Fusing
     # already transformed branches later would not commute with quantization.
     # Keep an end-to-end reference to prove this change itself is equivalent.
-    reference = deepcopy(model).eval()
+    reference = deepcopy(model).eval() if 'repconv' in steps else None
     fused = []
     for path, module in list(model.named_modules()):
-        if type(module).__name__ == 'RepConv':
+        if 'repconv' in steps and type(module).__name__ == 'RepConv':
             module.fuse_convs()
             module.forward = module.forward_fuse
             fused.append(path)
-    convert_convs(model, transform=False)
+    if 'convs' in steps:
+        convert_convs(model, transform=False)
     fusion_error = 0.
     with torch.no_grad():
-        for seed in (0, 1):
+        for seed in ((0, 1) if reference is not None else ()):
             torch.manual_seed(seed)
             x = torch.rand(1, 3, 64, 96)
             for ref, got in zip(RawHeads(reference)(x), RawHeads(model)(x)):
@@ -87,6 +113,7 @@ def adapt(source):
                                      path.startswith(('model.10.', 'model.13.')) or
                                      '.dfl.' in path))
     return model, {'source_parameters': original_parameters,
+                   'adapter_steps': sorted(steps),
                    'all_original_state_tensors_loaded_before_rep_fusion': True,
                    'original_state_tensors': len(original),
                    'repconv_fused_paths': fused,
