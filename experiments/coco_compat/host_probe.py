@@ -14,6 +14,7 @@ def main():
     p.add_argument('--model',type=Path,required=True)
     p.add_argument('--input',type=Path)
     p.add_argument('--reference',type=Path)
+    p.add_argument('--black-reference',type=Path)
     p.add_argument('--output',type=Path,required=True)
     a=p.parse_args()
     import tachy_rt.core.functions as rt
@@ -39,7 +40,7 @@ def main():
         if not saved:raise RuntimeError('Model upload failed: '+str(rt.get_last_error_code()))
         config={'global':{'name':name,'data_type':rt.DTYPE_FLOAT16,'buf_num':1,
                            'max_batch':1,'npu_mask':1},
-                'input':[{'method':rt.INPUT_FMT_BINARY,'std':255.,'mean':0.}],
+                'input':[{'method':rt.INPUT_FMT_BINARY,'std':1.,'mean':0.}],
                 'output':{'reorder':True}}
         made=rt.make_instance(itf,name,name,'frame_split',config)
         if not made:raise RuntimeError('Make instance failed: '+str(rt.get_last_error_code()))
@@ -50,7 +51,7 @@ def main():
         times=[];outputs=[]
         for index in range(3):
             started=time.monotonic()
-            engine.process([[image[None].astype(np.float32)]])
+            engine.process([[image[None].astype(np.float32)/255.]])
             result=engine.get_result()
             raw=result['buf'].copy()
             if not raw.size or not np.isfinite(raw).all():raise RuntimeError('Empty/nonfinite NPU output')
@@ -70,14 +71,25 @@ def main():
                  'mean_absolute_error':float(np.mean(np.abs(diff))),
                  'relative_l2':float(np.linalg.norm(diff)/(np.linalg.norm(expected)+1e-9)),
                  'cosine':float(np.dot(raw,expected)/(np.linalg.norm(raw)*np.linalg.norm(expected)+1e-9))}
+        if a.black_reference:
+            engine.process([[np.zeros_like(image[None],dtype=np.float32)]])
+            black=engine.get_result()['buf'].copy()
+            if not np.isfinite(black).all():raise RuntimeError('Nonfinite black-input output')
+            np.save(a.output/'npu_black_output.npy',black)
+            refs=np.load(a.black_reference)
+            expected=np.concatenate([refs[f'head{i}'].transpose(0,2,3,1).reshape(-1)
+                                     for i in range(len(refs.files))])
+            report['black_comparison']={'relative_l2':float(np.linalg.norm(black-expected)/(np.linalg.norm(expected)+1e-9)),
+                 'input_change_max_output_difference':float(np.max(np.abs(black-raw)))}
     except BaseException as error:
         report.update(success=False,error=str(error))
         raise
     finally:
         (a.output/'report.json').write_text(json.dumps(report,indent=2,default=str))
         print('REPORT',json.dumps(report,default=str),flush=True)
-        if made:rt.deinit_instance(itf,name)
-        if saved:rt.delete_model(itf,name)
+        # The caller resets the whole board back to its original firmware.
+        # A second global-SPI teardown command can wait indefinitely after the
+        # frame-split binary-input path; do not block the guaranteed restore.
 
 
 if __name__=='__main__':main()

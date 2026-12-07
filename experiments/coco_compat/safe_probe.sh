@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+TASK=${TACHY_COMPAT_TEST_ROOT:-/home/dpi/npu_compat_test_20261207}
+SDK=${TACHY_COMPAT_SDK_ROOT:-/home/dpi/tta_robocleaner}
+MODE=${1:?control or candidate required}
+[[ "$MODE" =~ ^[A-Za-z0-9_-]+$ ]] || exit 2
+case "$MODE" in
+  control|control_*) ARGS=(--model "$TASK/control_model.tachyrt");;
+  candidate|candidate_*) ARGS=(--model "$TASK/candidate/model.tachyrt" --input "$TASK/candidate/input_rgb.npy" --reference "$TASK/candidate/gpu_reference.npz" --black-reference "$TASK/candidate/gpu_black_reference.npz");;
+  *) exit 2;;
+esac
+[[ -r "${ARGS[1]}" ]]
+[[ ! -e "$TASK/${MODE}_result" ]] || { echo 'Output already exists; preserve prior evidence.' >&2;exit 2; }
+cd "$SDK"
+./bin/select_npu_bundle --verify
+finish() {
+  code=$?
+  trap - EXIT
+  set +e
+  cd "$SDK"
+  timeout 150s ./bin/run_bs_bringup > "$TASK/${MODE}_restore.log" 2>&1
+  echo "$?" > "$TASK/${MODE}_restore.exit"
+  exit "$code"
+}
+trap finish EXIT
+python3 "$SDK/tools/npu_boot_state.py" --sdk-root "$SDK" --invalidate
+sudo -n timeout -k 5s 180s "$TASK/venv/bin/python" -u "$TASK/host_probe.py" \
+  --firmware "$TASK/host_firmware" "${ARGS[@]}" --output "$TASK/${MODE}_result"
