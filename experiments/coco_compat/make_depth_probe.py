@@ -1,0 +1,39 @@
+#!/usr/bin/env python3
+"""Fixed identity-chain probes for hardware instruction-count isolation, no training."""
+import argparse
+from pathlib import Path
+import json
+import shutil
+import numpy as np
+import torch
+from torch import nn
+
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--layers',type=int,required=True);p.add_argument('--input',type=Path,required=True)
+    p.add_argument('--output',type=Path,required=True);a=p.parse_args()
+    if a.layers<5:raise ValueError('Need five fixed downsampling stages')
+    a.output.mkdir(parents=True,exist_ok=False);deploy=a.output/'deploy';deploy.mkdir()
+    torch.set_num_threads(2);layers=[]
+    for i in range(a.layers):
+        c=3 if i==0 else 8
+        conv=nn.Conv2d(c,8,1,stride=2 if i<5 else 1,bias=False)
+        with torch.no_grad():
+            conv.weight.zero_();idx=torch.arange(min(c,8));conv.weight[idx,idx,0,0]=1.
+        layers.append(conv)
+    model=nn.Sequential(*layers).eval()
+    torch.onnx.export(model,torch.zeros(1,3,256,416),str(deploy/'eval.onnx'),
+                      input_names=['images'],output_names=['head0'],opset_version=18,dynamo=False)
+    shutil.copyfile(deploy/'eval.onnx',deploy/'comp.onnx')
+    image=np.load(a.input);np.save(a.output/'input_rgb.npy',image)
+    x=torch.from_numpy(image.transpose(2,0,1).copy()).unsqueeze(0).float()/255
+    with torch.no_grad():
+        np.savez(a.output/'gpu_reference.npz',head0=model(x).numpy())
+        np.savez(a.output/'gpu_black_reference.npz',head0=model(torch.zeros_like(x)).numpy())
+    (a.output/'probe.json').write_text(json.dumps({'kind':'identity chain, not trained detector',
+                  'convolutions':a.layers,'input':[1,3,256,416],'output':[1,8,8,13]},indent=2))
+    print('PROBE_EXPORTED',a.output,flush=True)
+
+
+if __name__=='__main__':main()
