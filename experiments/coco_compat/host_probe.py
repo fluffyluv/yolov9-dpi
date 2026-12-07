@@ -42,6 +42,9 @@ def main():
         report['boot_success']=True
         ok,info=rt.get_device_status(itf)
         report['status_query_success']=bool(ok)
+        # Keep raw device metadata only with private experiment artifacts;
+        # do not print or copy identifiers into public documentation.
+        (a.output/'device_status.json').write_text(json.dumps(info,indent=2,default=str))
         print('DEVICE_STATUS_OK',ok,flush=True)
         if not ok:raise RuntimeError('Host device status query failed')
         saved=rt.save_model(itf,name,rt.MODEL_STORAGE_MEMORY,str(a.model),overwrite=True)
