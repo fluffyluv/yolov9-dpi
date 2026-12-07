@@ -15,6 +15,7 @@ def main():
     p.add_argument('--output', type=Path, required=True)
     p.add_argument('--util-dir', type=Path, required=True)
     p.add_argument('--logit-order', type=int, nargs='+', default=[5, 3, 0, 4, 2, 1])
+    p.add_argument('--size', type=int, nargs=2, metavar=('H', 'W'), default=(256, 416))
     args = p.parse_args()
     root = args.output.resolve()
     root.mkdir(parents=True, exist_ok=False)
@@ -32,7 +33,7 @@ def main():
         run('tachy_compiler.compiler.lint', root / f'{part}.onnx')
         subprocess.run([sys.executable, str(Path(__file__).with_name('onnx_bsnet_to_tachy.py')),
                         str(root / f'{part}.onnx'), str(root / f'{part}.tachy')], cwd=root, check=True)
-        common = ['1', '256', '416', '3', '--default_pad_order=up_left',
+        common = ['1', *map(str, args.size), '3', '--default_pad_order=up_left',
                   '--default_pad_mode=dynamic', '--strategy_gap=serial',
                   '--logit_order', *map(str, args.logit_order),
                   f'--work_dir={root / (part+"_work")}',
