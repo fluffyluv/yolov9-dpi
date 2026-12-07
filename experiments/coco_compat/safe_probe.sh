@@ -14,6 +14,7 @@ esac
 EXTRA_ARGS=()
 if [[ ${TACHY_CLIENT_REORDER:-0} == 1 ]]; then EXTRA_ARGS+=(--client-reorder); fi
 if [[ ${TACHY_DIRECT_SINGLE_OUTPUT:-0} == 1 ]]; then EXTRA_ARGS+=(--direct-single-output); fi
+if [[ ${TACHY_FIX_SPI_LAST_CHUNK:-0} == 1 ]]; then EXTRA_ARGS+=(--fix-spi-last-chunk); fi
 cd "$SDK"
 ./bin/select_npu_bundle --verify
 finish() {

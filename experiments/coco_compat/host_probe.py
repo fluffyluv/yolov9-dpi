@@ -10,6 +10,24 @@ import time
 import numpy as np
 
 
+def fix_spi_last_chunk(writes):
+    """Correct the SDK SPI sender's absolute end offset for partial chunks."""
+    from tachy_rt.interface.interface_spi import SPI
+
+    def write_data(self, buf, index):
+        start = self.buffer_size * index
+        end = min(start + self.buffer_size, self.total_size)
+        chunk = memoryview(buf)[start:end]
+        if len(chunk) != end - start:
+            raise ValueError('SPI payload length does not match announced length')
+        if end == self.total_size:
+            writes.append({'total':self.total_size,'buffer_size':self.buffer_size,
+                           'last_start':start,'last_bytes':len(chunk)})
+        self.spi.spi_write(self.addr, np.frombuffer(chunk, np.uint8))
+
+    SPI._write_data = write_data
+
+
 def direct_single_output(rt, interface, model_path, image, reference, output):
     """Exercise the SDK debug path without the inference-instance transport."""
     from tachy_rt.utils.tachyrt_model import tachyrt_model
@@ -50,6 +68,8 @@ def main():
                    help='Receive raw FP16 and use the SDK Python reorder instead of native firmware reorder')
     p.add_argument('--direct-single-output',action='store_true',
                    help='Use the SDK debug command for a synthetic single-output graph')
+    p.add_argument('--fix-spi-last-chunk',action='store_true',
+                   help='Use corrected SPI buffer slicing in this probe process')
     p.add_argument('--hard-exit-after-report',action='store_true',
                    help='Only inside the restoring wrapper: skip runtime destructor RPCs after report is durable')
     a=p.parse_args()
@@ -58,6 +78,9 @@ def main():
             'model_sha256':hashlib.sha256(a.model.read_bytes()).hexdigest(),
             'output_reorder':'python-client' if a.client_reorder else 'native-server',
             'standalone_ub_model_tested':False,'success':False}
+    if a.fix_spi_last_chunk:
+        report['spi_final_writes']=[]
+        fix_spi_last_chunk(report['spi_final_writes'])
     a.output.mkdir(parents=True,exist_ok=False)
     made=saved=False
     name='coco_probe'
