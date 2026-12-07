@@ -7,6 +7,8 @@ from pathlib import Path
 import numpy as np
 from tachy_compiler.compiler.tachy_format import tload,tdict,tsave
 from tachy_compiler.compiler.runtime import main as runtime_main
+# SDK's CLI pickles this class as __main__.TachyBlock.
+from tachy_compiler.compiler.tachy_block import TachyBlock
 
 
 def main():
