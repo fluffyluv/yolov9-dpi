@@ -82,7 +82,7 @@ def main():
     blocks={};reports={}
     for part in ('eval','comp'):
         path=root/(part+'.onnx')
-        reports[part]={'onnx_fixes':fix(a.deploy/(part+'.onnx'),path)}
+        reports[part]={'onnx_fixes':fix(a.deploy/(part+'.onnx'),path,nearest_kernel2=True)}
         # Lint runs as its normal CLI to preserve the SDK report and exit policy.
         import subprocess,sys
         subprocess.run([sys.executable,'-m','tachy_compiler.compiler.lint',str(path)],check=True)
