@@ -10,6 +10,34 @@ import time
 import numpy as np
 
 
+def direct_single_output(rt, interface, model_path, image, reference, output):
+    """Exercise the SDK debug path without the inference-instance transport."""
+    from tachy_rt.utils.tachyrt_model import tachyrt_model
+
+    model = tachyrt_model().load_model(model_path)
+    programs = np.frombuffer(model.instruction.tobytes(), dtype='>u4').reshape(-1, 8)
+    refs = np.load(reference)
+    if len(refs.files) != 1:
+        raise ValueError('Direct diagnostic requires one terminal output')
+    expected = refs['head0'].transpose(0, 2, 3, 1)[0]
+    h, w, c = expected.shape
+    if h % 8:
+        raise ValueError('Direct diagnostic requires output height aligned to 8')
+    data = (image.astype(np.float32) / 255).transpose(0, 2, 1).astype('>f2').copy()
+    raw = rt.dump_height_split_layer(
+        interface, model.instruction.reshape(-1, 32), model.parameter, data, None,
+        output_addr=int(programs[-1, 7]), output_size=expected.size * 2)
+    if raw is None or raw.nbytes != expected.size * 2:
+        raise RuntimeError(f'Direct debug read failed: {rt.get_last_error_code()}')
+    actual = np.frombuffer(raw.tobytes(), dtype='>f2').reshape(h, c, w).transpose(0, 2, 1)
+    if not np.isfinite(actual).all():
+        raise RuntimeError('Direct debug read returned nonfinite values')
+    np.save(output/'direct_output.npy', actual)
+    diff = actual.astype(np.float32) - expected
+    return {'relative_l2':float(np.linalg.norm(diff)/(np.linalg.norm(expected)+1e-9)),
+            'max_absolute_error':float(np.max(np.abs(diff)))}
+
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--firmware',type=Path,required=True)
@@ -20,6 +48,8 @@ def main():
     p.add_argument('--output',type=Path,required=True)
     p.add_argument('--client-reorder',action='store_true',
                    help='Receive raw FP16 and use the SDK Python reorder instead of native firmware reorder')
+    p.add_argument('--direct-single-output',action='store_true',
+                   help='Use the SDK debug command for a synthetic single-output graph')
     p.add_argument('--hard-exit-after-report',action='store_true',
                    help='Only inside the restoring wrapper: skip runtime destructor RPCs after report is durable')
     a=p.parse_args()
@@ -47,6 +77,13 @@ def main():
         (a.output/'device_status.json').write_text(json.dumps(info,indent=2,default=str))
         print('DEVICE_STATUS_OK',ok,flush=True)
         if not ok:raise RuntimeError('Host device status query failed')
+        if a.direct_single_output:
+            if not a.input or not a.reference:
+                raise ValueError('Direct diagnostic requires an input and reference')
+            report['direct_comparison']=direct_single_output(
+                rt,itf,a.model,np.load(a.input),a.reference,a.output)
+            report['success']=True
+            return
         saved=rt.save_model(itf,name,rt.MODEL_STORAGE_MEMORY,str(a.model),overwrite=True)
         if not saved:raise RuntimeError('Model upload failed: '+str(rt.get_last_error_code()))
         config={'global':{'name':name,'data_type':rt.DTYPE_FLOAT16,'buf_num':1,

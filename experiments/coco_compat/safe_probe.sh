@@ -13,6 +13,7 @@ esac
 [[ ! -e "$TASK/${MODE}_result" ]] || { echo 'Output already exists; preserve prior evidence.' >&2;exit 2; }
 EXTRA_ARGS=()
 if [[ ${TACHY_CLIENT_REORDER:-0} == 1 ]]; then EXTRA_ARGS+=(--client-reorder); fi
+if [[ ${TACHY_DIRECT_SINGLE_OUTPUT:-0} == 1 ]]; then EXTRA_ARGS+=(--direct-single-output); fi
 cd "$SDK"
 ./bin/select_npu_bundle --verify
 finish() {
