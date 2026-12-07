@@ -12,6 +12,26 @@ import onnxruntime as ort
 def fix(source, target):
     model = onnx.load(str(source), load_external_data=True)
     changed = []
+    # YOLOv5 SPPF uses k5/s1/p2; two k3/s1/p1 pools are exactly equivalent.
+    for node in list(model.graph.node):
+        attrs = {a.name: helper.get_attribute_value(a) for a in node.attribute}
+        if node.op_type == 'MaxPool' and list(attrs.get('kernel_shape', [])) == [5, 5]:
+            if (list(attrs.get('strides', [1, 1])) != [1, 1]
+                    or list(attrs.get('pads', [])) != [2, 2, 2, 2]
+                    or attrs.get('ceil_mode', 0) or len(node.output) != 1):
+                raise ValueError('Only exact SPPF k5/s1/p2 decomposition is supported')
+            middle = node.output[0] + '_pool3_middle'
+            replacements = [helper.make_node('MaxPool', [node.input[0]], [middle],
+                                            name=node.name+'_first3', kernel_shape=[3,3],
+                                            strides=[1,1], pads=[1,1,1,1]),
+                            helper.make_node('MaxPool', [middle], [node.output[0]],
+                                            name=node.name+'_second3', kernel_shape=[3,3],
+                                            strides=[1,1], pads=[1,1,1,1])]
+            index = list(model.graph.node).index(node)
+            model.graph.node.remove(node)
+            for offset, replacement in enumerate(replacements):
+                model.graph.node.insert(index+offset,replacement)
+            changed.append(node.name+':pool5_to_two_pool3')
     for node in model.graph.node:
         if node.op_type != 'ConvTranspose':
             continue
