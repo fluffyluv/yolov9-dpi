@@ -14,6 +14,8 @@ def main():
     p.add_argument('--layers',type=int,required=True)
     p.add_argument('--downsamples',type=int,default=5,
                    help='Number of leading stride-2 layers, clipped to the prefix length')
+    p.add_argument('--last-kernel',type=int,choices=(1,3),default=1,
+                   help='Optionally probe a 3x3 terminal downsampling convolution')
     inputs=p.add_mutually_exclusive_group(required=True)
     inputs.add_argument('--input',type=Path)
     inputs.add_argument('--green',action='store_true',
@@ -34,9 +36,11 @@ def main():
     torch.set_num_threads(2);layers=[]
     for i in range(a.layers):
         c=3 if i==0 else 8
-        conv=nn.Conv2d(c,8,1,stride=2 if i<downsamples else 1,bias=True)
+        k=a.last_kernel if i==a.layers-1 else 1
+        conv=nn.Conv2d(c,8,k,stride=2 if i<downsamples else 1,padding=k//2,bias=True)
         with torch.no_grad():
-            conv.weight.zero_();idx=torch.arange(min(c,8));conv.weight[idx,idx,0,0]=1.
+            conv.weight.zero_();idx=torch.arange(min(c,8))
+            conv.weight[idx,idx,:,:]=1. if k==1 else 1/8
             # Power-of-two bias gives every prefix a distinct fingerprint while
             # staying exactly representable over the useful FP16 range.
             conv.bias.fill_(a.bias)
@@ -51,7 +55,9 @@ def main():
     graph=onnx.load(str(deploy/'eval.onnx'))
     for node in graph.graph.node:
         if node.op_type=='Conv' and not any(v.name=='kernel_shape' for v in node.attribute):
-            node.attribute.append(helper.make_attribute('kernel_shape',[1,1]))
+            k=next((init.dims[-1] for init in graph.graph.initializer
+                    if init.name==node.input[1]),1)
+            node.attribute.append(helper.make_attribute('kernel_shape',[k,k]))
     original=deploy/'original.onnx';onnx.save(graph,str(original))
     options=ort.SessionOptions();options.intra_op_num_threads=2
     options.graph_optimization_level=ort.GraphOptimizationLevel.ORT_ENABLE_BASIC
@@ -73,6 +79,7 @@ def main():
     (a.output/'probe.json').write_text(json.dumps({'kind':'affine chain, not trained detector',
                   'bias_per_layer':a.bias,'convolutions':a.layers,
                   'downsamples':downsamples,
+                  'last_kernel':a.last_kernel,
                   'input_kind':'solid_green' if a.green else 'saved_rgb',
                   'input':[1,3,h,w],'output':[1,8,h//divisor,w//divisor]},indent=2))
     print('PROBE_EXPORTED',a.output,flush=True)
