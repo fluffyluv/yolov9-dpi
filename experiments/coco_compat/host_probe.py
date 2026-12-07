@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """Temporary official host-firmware inference probe. Caller must restore firmware."""
 import argparse
+import contextlib
 import hashlib
 import importlib.metadata
+import io
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import time
 import numpy as np
@@ -110,6 +113,8 @@ def main():
     p.add_argument('--alternate-input',type=Path)
     p.add_argument('--alternate-reference',type=Path)
     p.add_argument('--panel-manifest',type=Path)
+    p.add_argument('--device-latency-hz',type=int,choices=(297,),
+                   help='Run only the SDK device timing diagnostic at 297 MHz; no frame or camera')
     p.add_argument('--output',type=Path,required=True)
     p.add_argument('--client-reorder',action='store_true',
                    help='Receive raw FP16 and use the SDK Python reorder instead of native firmware reorder')
@@ -157,6 +162,23 @@ def main():
         (a.output/'device_status.json').write_text(json.dumps(info,indent=2,default=str))
         print('DEVICE_STATUS_OK',ok,flush=True)
         if not ok:raise RuntimeError('Host device status query failed')
+        if a.device_latency_hz is not None:
+            printed = io.StringIO()
+            started = time.monotonic()
+            with contextlib.redirect_stdout(printed):
+                ok = rt.eval_latency(itf,str(a.model),hz=a.device_latency_hz,show=True,dump=False)
+            result = printed.getvalue()
+            print(result, end='', flush=True)
+            found = re.search(r'Total Inference Latency\s*:\s*([0-9.]+)',result)
+            if not ok or not found or float(found[1])<=0:
+                raise RuntimeError('Device timing did not return a positive result: '+str(rt.get_last_error_code()))
+            report['device_latency']={
+                'sdk_eval_latency_ms':float(found[1]), 'configured_mhz':a.device_latency_hz,
+                'rpc_wall_seconds':time.monotonic()-started,
+                'scope':'SDK device timing of commands and parameters, no frame or camera',
+            }
+            report['success']=True
+            return
         if a.dump_single_conv:
             from replay_dump_layer import read_fixture_binaries,replay_single_conv
             if not a.input or not a.reference or not a.black_reference:

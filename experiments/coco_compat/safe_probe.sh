@@ -38,6 +38,9 @@ fi
 if [[ -f "$TASK/panel/manifest.json" ]]; then
   EXTRA_ARGS+=(--panel-manifest "$TASK/panel/manifest.json")
 fi
+if [[ "$MODE" == candidate_latency ]]; then
+  EXTRA_ARGS+=(--device-latency-hz 297)
+fi
 cd "$SDK"
 ./bin/select_npu_bundle --verify
 finish() {
