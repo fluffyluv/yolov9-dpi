@@ -62,14 +62,35 @@ def adapt(source):
                if k not in current or current[k].shape != v.shape or not torch.equal(current[k], v)]
     if missing:
         raise AssertionError(f'Original A parameters/buffers were not retained: {missing[:10]}')
+    # Resolve reparameterizable parallel Conv+BN branches before QAT. Fusing
+    # already transformed branches later would not commute with quantization.
+    # Keep an end-to-end reference to prove this change itself is equivalent.
+    reference = deepcopy(model).eval()
+    fused = []
+    for path, module in list(model.named_modules()):
+        if type(module).__name__ == 'RepConv':
+            module.fuse_convs()
+            module.forward = module.forward_fuse
+            fused.append(path)
+    convert_convs(model, transform=False)
+    fusion_error = 0.
+    with torch.no_grad():
+        for seed in (0, 1):
+            torch.manual_seed(seed)
+            x = torch.rand(1, 3, 64, 96)
+            for ref, got in zip(RawHeads(reference)(x), RawHeads(model)(x)):
+                torch.testing.assert_close(got, ref, rtol=1e-3, atol=1e-4)
+                fusion_error = max(fusion_error, float((got-ref).abs().max()))
     # Upstream checkpoint parameters are often frozen for inference serialization.
     for path, parameter in model.named_parameters():
         parameter.requires_grad_(not ('.average.' in path or
                                      path.startswith(('model.10.', 'model.13.')) or
                                      '.dfl.' in path))
     return model, {'source_parameters': original_parameters,
-                   'all_original_state_tensors_preserved': True,
+                   'all_original_state_tensors_loaded_before_rep_fusion': True,
                    'original_state_tensors': len(original),
+                   'repconv_fused_paths': fused,
+                   'repconv_fusion_max_absolute_error': fusion_error,
                    'activation_paths_replaced': act_paths,
                    'average_pool_indices': average_indices,
                    'upsample_indices': upsample_indices,
