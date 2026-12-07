@@ -113,6 +113,9 @@ def set_transform(model, enabled):
     for module in model.modules():
         if isinstance(module, cnn.Conv2d):
             module.opt.use_transform = enabled
+            # SDK caches bypass_transform in set_shape; toggling the flag alone
+            # does not enable QAT. Refresh it explicitly at the stage boundary.
+            module.opt.set_shape(module.weight.shape)
 
 
 class RawHeads(nn.Module):
