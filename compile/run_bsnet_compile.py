@@ -14,6 +14,7 @@ def main():
     p.add_argument('--deploy', type=Path, required=True)
     p.add_argument('--output', type=Path, required=True)
     p.add_argument('--util-dir', type=Path, required=True)
+    p.add_argument('--logit-order', type=int, nargs='+', default=[5, 3, 0, 4, 2, 1])
     args = p.parse_args()
     root = args.output.resolve()
     root.mkdir(parents=True, exist_ok=False)
@@ -33,7 +34,7 @@ def main():
                         str(root / f'{part}.onnx'), str(root / f'{part}.tachy')], cwd=root, check=True)
         common = ['1', '256', '416', '3', '--default_pad_order=up_left',
                   '--default_pad_mode=dynamic', '--strategy_gap=serial',
-                  '--logit_order', '5', '3', '0', '4', '2', '1',
+                  '--logit_order', *map(str, args.logit_order),
                   f'--work_dir={root / (part+"_work")}',
                   f'--fc_out={args.util_dir / "fc.out"}',
                   f'--block_4bit_out={args.util_dir / "block_4bit.out"}']
