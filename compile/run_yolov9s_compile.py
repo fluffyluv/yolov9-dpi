@@ -54,8 +54,10 @@ def verify_blocks(tm, onnx_path):
             if got.ndim==3:got=got[None]
             got=got.transpose(0,3,1,2)
             np.testing.assert_allclose(got,ref,rtol=1e-3,atol=1e-3)
+            relative=float(np.linalg.norm(got-ref)/(np.linalg.norm(ref)+1e-9))
+            if relative>2e-5:raise AssertionError(f'{name}: block relative L2 {relative} > 2e-5')
             errors.append({'seed':seed,'name':name,'max_absolute_error':float(np.max(np.abs(got-ref))),
-                           'relative_l2':float(np.linalg.norm(got-ref)/(np.linalg.norm(ref)+1e-9))})
+                           'relative_l2':relative})
     return errors
 
 
@@ -84,7 +86,9 @@ def main():
         # Lint runs as its normal CLI to preserve the SDK report and exit policy.
         import subprocess,sys
         subprocess.run([sys.executable,'-m','tachy_compiler.compiler.lint',str(path)],check=True)
-        layer=root/(part+'.tachy');convert(path,layer)
+        # Large fused A networks accumulate FP32 BLAS differences near zero;
+        # keep a global error gate as well as an elementwise absolute bound.
+        layer=root/(part+'.tachy');convert(path,layer,atol=1e-3,relative_l2_limit=2e-5)
         model=tload(str(layer))['tachy_layer_model']
         tm=TachyBlock(model,[1,256,416,3],default_pad_order='up_left',
                       work_dir=str(root/(part+'_work')),
