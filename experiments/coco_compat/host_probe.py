@@ -58,7 +58,7 @@ def direct_single_output(rt, interface, model_path, image, reference, output):
 
 
 def read_probe_activations(rt, model_path, output, tag):
-    """Read the declared DDR addresses of a small diagnostic graph."""
+    """Locate the active instructions using an immutable opcode/shape fingerprint."""
     from tachy_rt.utils.tachyrt_model import tachyrt_model
 
     model = tachyrt_model().load_model(model_path)
@@ -66,12 +66,33 @@ def read_probe_activations(rt, model_path, output, tag):
     blocks = model._descriptor['blocks']
     if not 1 <= len(blocks) == len(words) <= 6:
         raise ValueError('Memory readback is limited to small synthetic probe graphs')
+    # The vendor device_info.h assigns 0x10020000 to instruction RAM. The
+    # runtime may rebase the four address fields when building an instance.
+    base=0x10020000
+    dump=rt.mem_read(base,16384,spi_type='host')
+    samples=[]
+    for dtype in ('>u4','<u4'):
+        view=dump.view(dtype)
+        for start in np.flatnonzero(view==words[0,0]):
+            end=int(start)+words.size
+            if end>view.size:
+                continue
+            candidate=view[int(start):end].reshape(words.shape)
+            if np.array_equal(candidate[:,:4],words[:,:4]):
+                samples.append((base+4*int(start),dtype,candidate.copy()))
+    report={'instruction_matches':[{'address':hex(addr),'word_encoding':dtype,
+                                    'addresses':[['0x%08x'%int(v) for v in row[4:]] for row in inst]}
+                                   for addr,dtype,inst in samples]}
+    (output/f'memory_{tag}_mapping.json').write_text(json.dumps(report,indent=2))
+    if len(samples)!=1:
+        return
+    words=samples[0][2]
     for i, block in enumerate(blocks):
         h,w,c = block['output_shape']
         address = int(words[i,7])
         size = 2*h*w*c
-        if address % 8 or size % 8 or not 0x20000000 <= address < address+size <= 0x26000000:
-            raise ValueError(f'Unexpected diagnostic block memory range {i}')
+        if address % 8 or size % 8 or not 0x11000000 <= address < address+size <= 0x2a000000:
+            continue
         chunks = [rt.mem_read(address+offset,min(16384,size-offset),spi_type='host')
                   for offset in range(0,size,16384)]
         raw = np.concatenate(chunks).view('>f2').reshape(h,c,w).transpose(0,2,1)
@@ -185,7 +206,7 @@ def main():
                  'relative_l2':float(np.linalg.norm(diff)/(np.linalg.norm(expected)+1e-9)),
                  'cosine':float(np.dot(raw,expected)/(np.linalg.norm(raw)*np.linalg.norm(expected)+1e-9))}
         if a.memory_readback:
-            report['memory_readback']='instruction addresses only; validate against terminal API tensor before interpreting'
+            report['memory_readback']='validate matched instruction addresses against terminal API tensor before interpreting'
             read_probe_activations(rt,a.model,a.output,'input')
         if a.black_reference:
             refs=np.load(a.black_reference)
