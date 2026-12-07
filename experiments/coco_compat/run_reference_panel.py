@@ -15,12 +15,42 @@ def reference_flat(path):
                                for i in range(len(f.files))]).astype(np.float32)
 
 
+def _run_and_time(engine, pixels):
+    """Split observed host wall time without treating a reply wait as NPU latency."""
+    reads = []
+    receive = engine.be.receive
+
+    def timed_receive(length):
+        tic = time.monotonic()
+        result = receive(length)
+        reads.append((length, (time.monotonic() - tic) * 1000))
+        return result
+
+    engine.be.receive = timed_receive
+    try:
+        started = time.monotonic()
+        engine.process([[pixels]])
+        submitted = time.monotonic()
+        actual = engine.get_result()['buf'].astype(np.float32, copy=True)
+        finished = time.monotonic()
+    finally:
+        engine.be.receive = receive
+    return actual, {
+        'wall_ms_host_spi': (finished - started) * 1000,
+        'submit_ms_host_spi': (submitted - started) * 1000,
+        'result_ms_host_spi': (finished - submitted) * 1000,
+        'reply_header_ms_host_spi': reads[0][1] if reads else None,
+        'reply_payload_ms_host_spi': sum(ms for _, ms in reads[1:]) if reads else None,
+        'reply_payload_bytes_requested': sum(size for size, _ in reads[1:]) if reads else None,
+    }
+
+
 def run_panel(engine, manifest_path, output):
     root=manifest_path.resolve().parent
     manifest=json.loads(manifest_path.read_text())
     frames=manifest['frames']
-    if not 1<=len(frames)<=8:
-        raise ValueError('Provide one to eight stored frames')
+    if not 1<=len(frames)<=64:
+        raise ValueError('Provide one to 64 stored frames')
     data={}
     for row in frames:
         key=row['id']
@@ -36,20 +66,24 @@ def run_panel(engine, manifest_path, output):
         if not target.size or not np.isfinite(target).all():
             raise ValueError(f'{key}: invalid software reference')
         data[key]=(pixels.astype(np.float32)[None]/255,target)
+    order=list(data)
+    repeats=manifest.get('repeat_ids',order if len(order)<=8 else [])
+    if (not isinstance(repeats,list) or not 1<=len(repeats)<=10
+            or any(not isinstance(key,str) or key not in data for key in repeats)
+            or len(set(repeats))!=len(repeats)):
+        raise ValueError('Provide one to ten distinct panel IDs to repeat for a large panel')
+    repeated=set(repeats)
     out=output/'panel'
     out.mkdir()
     results=[]
-    for stage,order in (('forward',list(data)),('reverse',list(reversed(data)))):
-        for key in order:
+    for stage,stage_order in (('forward',order),('reverse',[key for key in reversed(order) if key in repeated])):
+        for key in stage_order:
             pixels,target=data[key]
-            started=time.monotonic()
-            engine.process([[pixels]])
-            actual=engine.get_result()['buf'].astype(np.float32,copy=True)
-            wall=(time.monotonic()-started)*1000
+            actual,timing=_run_and_time(engine,pixels)
             if actual.shape!=target.shape or not np.isfinite(actual).all():
                 raise RuntimeError(f'{stage} {key}: actual output size or finite check failed')
             diff=actual-target
-            row={'pass':stage,'id':key,'wall_ms_host_spi':wall,
+            row={'pass':stage,'id':key,**timing,
                  'relative_l2':float(np.linalg.norm(diff)/(np.linalg.norm(target)+1e-9)),
                  'max_absolute_error':float(np.max(np.abs(diff)))}
             np.save(out/f'{stage}_{key}.npy',actual)
