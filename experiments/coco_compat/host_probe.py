@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Temporary official host-firmware inference probe. Caller must restore firmware."""
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -19,6 +20,7 @@ def main():
     a=p.parse_args()
     import tachy_rt.core.functions as rt
     report={'firmware':str(a.firmware),'model':str(a.model),'host_mode':True,
+            'model_sha256':hashlib.sha256(a.model.read_bytes()).hexdigest(),
             'standalone_ub_model_tested':False,'success':False}
     a.output.mkdir(parents=True,exist_ok=False)
     made=saved=False
@@ -58,9 +60,11 @@ def main():
             outputs.append(raw);times.append((time.monotonic()-started)*1000)
             print('INFERENCE',index,'elements',raw.size,'ms',times[-1],flush=True)
         np.save(a.output/'npu_output.npy',outputs[-1])
+        np.savez(a.output/'repeated_outputs.npz',**{f'iteration{i}':v for i,v in enumerate(outputs)})
         report.update(success=True,output_elements=int(raw.size),
                       wall_ms=times,wall_includes_spi_and_host=True,
-                      repeated_max_difference=float(np.max(np.abs(outputs[0]-outputs[-1]))))
+                      repeated_max_difference=float(np.max(np.abs(outputs[0]-outputs[-1]))),
+                      consecutive_max_differences=[float(np.max(np.abs(b-a))) for a,b in zip(outputs,outputs[1:])])
         if a.reference:
             refs=np.load(a.reference)
             expected=np.concatenate([refs[f'head{i}'].transpose(0,2,3,1).reshape(-1)
