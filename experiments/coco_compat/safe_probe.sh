@@ -20,6 +20,12 @@ if [[ ${TACHY_DUMP_SINGLE_CONV:-0} == 1 ]]; then
   EXTRA_ARGS+=(--dump-single-conv)
   PROBE_SECONDS=85
 fi
+if [[ -n ${TACHY_PROBE_TIMEOUT_SECONDS:-} ]]; then
+  [[ "$TACHY_PROBE_TIMEOUT_SECONDS" =~ ^[0-9]{2,3}$ ]] &&
+    ((10#$TACHY_PROBE_TIMEOUT_SECONDS >= 30 && 10#$TACHY_PROBE_TIMEOUT_SECONDS <= 300)) ||
+    { echo 'Probe timeout must be 30–300 seconds.' >&2; exit 2; }
+  PROBE_SECONDS=$((10#$TACHY_PROBE_TIMEOUT_SECONDS))
+fi
 if [[ ${TACHY_FIX_SPI_LAST_CHUNK:-0} == 1 ]]; then EXTRA_ARGS+=(--fix-spi-last-chunk); fi
 if [[ ${TACHY_MEMORY_READBACK:-0} == 1 ]]; then EXTRA_ARGS+=(--memory-readback); fi
 if [[ -n ${TACHY_ZERO_REPEATS:-} ]]; then EXTRA_ARGS+=(--zero-repeats "$TACHY_ZERO_REPEATS"); fi
