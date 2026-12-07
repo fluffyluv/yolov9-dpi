@@ -109,6 +109,23 @@ def set_xwn(model, enabled):
             module.average.opt.set_shape(module.average.weight.shape)
 
 
+def bake_xwn(opt, verify):
+    """Bake the *actual training implementation*, including its rounding rules.
+
+    The SDK NumPy exporter can choose a different bin at float rounding ties.
+    Model A's fused RepConv weights exposed this; do not loosen output tolerances.
+    """
+    targets = dict(verify.named_modules())
+    with torch.no_grad():
+        for name, module in opt.named_modules():
+            if isinstance(module, (xnn.Conv2d, xnn.ConvTranspose2d)):
+                target = targets[name]
+                target.weight.copy_(module.opt(module.weight))
+                target.opt.use_transform = False
+                target.opt.use_pruning = False
+                target.opt.set_shape(target.weight.shape)
+
+
 class RawHeads(nn.Module):
     def __init__(self, model):
         super().__init__()
