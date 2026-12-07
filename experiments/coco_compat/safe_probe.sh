@@ -15,6 +15,10 @@ EXTRA_ARGS=()
 if [[ ${TACHY_CLIENT_REORDER:-0} == 1 ]]; then EXTRA_ARGS+=(--client-reorder); fi
 if [[ ${TACHY_DIRECT_SINGLE_OUTPUT:-0} == 1 ]]; then EXTRA_ARGS+=(--direct-single-output); fi
 if [[ ${TACHY_FIX_SPI_LAST_CHUNK:-0} == 1 ]]; then EXTRA_ARGS+=(--fix-spi-last-chunk); fi
+if [[ ${TACHY_MEMORY_READBACK:-0} == 1 ]]; then EXTRA_ARGS+=(--memory-readback); fi
+if [[ -n ${TACHY_ZERO_REPEATS:-} ]]; then EXTRA_ARGS+=(--zero-repeats "$TACHY_ZERO_REPEATS"); fi
+if [[ -n ${TACHY_PROBE_BUFFERS:-} ]]; then EXTRA_ARGS+=(--buffers "$TACHY_PROBE_BUFFERS"); fi
+if [[ -n ${TACHY_INPUT_SETTLE_MS:-} ]]; then EXTRA_ARGS+=(--input-settle-ms "$TACHY_INPUT_SETTLE_MS"); fi
 cd "$SDK"
 ./bin/select_npu_bundle --verify
 finish() {

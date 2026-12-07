@@ -17,6 +17,7 @@ def main():
     p.add_argument('--logit-order', type=int, nargs='*', default=[5, 3, 0, 4, 2, 1],
                    help='Pass without indices to retain SDK order for a single-block graph')
     p.add_argument('--size', type=int, nargs=2, metavar=('H', 'W'), default=(256, 416))
+    p.add_argument('--channels',type=int,default=3)
     p.add_argument('--no-scaler', action='store_true',
                    help='Omit the hardware scaler when diagnosing preformatted host inputs')
     args = p.parse_args()
@@ -36,7 +37,7 @@ def main():
         run('tachy_compiler.compiler.lint', root / f'{part}.onnx')
         subprocess.run([sys.executable, str(Path(__file__).with_name('onnx_bsnet_to_tachy.py')),
                         str(root / f'{part}.onnx'), str(root / f'{part}.tachy')], cwd=root, check=True)
-        common = ['1', *map(str, args.size), '3', '--default_pad_order=up_left',
+        common = ['1', *map(str, args.size), str(args.channels), '--default_pad_order=up_left',
                   '--default_pad_mode=dynamic', '--strategy_gap=serial',
                   f'--work_dir={root / (part+"_work")}',
                   f'--fc_out={args.util_dir / "fc.out"}',

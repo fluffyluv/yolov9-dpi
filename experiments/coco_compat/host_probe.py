@@ -41,7 +41,8 @@ def direct_single_output(rt, interface, model_path, image, reference, output):
     h, w, c = expected.shape
     if h % 8:
         raise ValueError('Direct diagnostic requires output height aligned to 8')
-    data = (image.astype(np.float32) / 255).transpose(0, 2, 1).astype('>f2').copy()
+    values = image.astype(np.float32)/255 if image.dtype == np.uint8 else image
+    data = values.transpose(0, 2, 1).astype('>f2').copy()
     raw = rt.dump_height_split_layer(
         interface, model.instruction.reshape(-1, 32), model.parameter, data, None,
         output_addr=int(programs[-1, 7]), output_size=expected.size * 2)
@@ -54,6 +55,27 @@ def direct_single_output(rt, interface, model_path, image, reference, output):
     diff = actual.astype(np.float32) - expected
     return {'relative_l2':float(np.linalg.norm(diff)/(np.linalg.norm(expected)+1e-9)),
             'max_absolute_error':float(np.max(np.abs(diff)))}
+
+
+def read_probe_activations(rt, model_path, output, tag):
+    """Read the declared DDR addresses of a small diagnostic graph."""
+    from tachy_rt.utils.tachyrt_model import tachyrt_model
+
+    model = tachyrt_model().load_model(model_path)
+    words = np.frombuffer(model.instruction.tobytes(), dtype='>u4').reshape(-1,8)
+    blocks = model._descriptor['blocks']
+    if not 1 <= len(blocks) == len(words) <= 6:
+        raise ValueError('Memory readback is limited to small synthetic probe graphs')
+    for i, block in enumerate(blocks):
+        h,w,c = block['output_shape']
+        address = int(words[i,7])
+        size = 2*h*w*c
+        if address % 8 or size % 8 or not 0x20000000 <= address < address+size <= 0x26000000:
+            raise ValueError(f'Unexpected diagnostic block memory range {i}')
+        chunks = [rt.mem_read(address+offset,min(16384,size-offset),spi_type='host')
+                  for offset in range(0,size,16384)]
+        raw = np.concatenate(chunks).view('>f2').reshape(h,c,w).transpose(0,2,1)
+        np.save(output/f'memory_{tag}_block{i}.npy',raw)
 
 
 def main():
@@ -70,6 +92,11 @@ def main():
                    help='Use the SDK debug command for a synthetic single-output graph')
     p.add_argument('--fix-spi-last-chunk',action='store_true',
                    help='Use corrected SPI buffer slicing in this probe process')
+    p.add_argument('--memory-readback',action='store_true',
+                   help='Read instruction-declared activation addresses for a small synthetic graph')
+    p.add_argument('--zero-repeats',type=int,choices=range(1,9),default=1)
+    p.add_argument('--buffers',type=int,choices=range(1,6),default=1)
+    p.add_argument('--input-settle-ms',type=int,choices=(0,50,200),default=0)
     p.add_argument('--hard-exit-after-report',action='store_true',
                    help='Only inside the restoring wrapper: skip runtime destructor RPCs after report is durable')
     a=p.parse_args()
@@ -109,7 +136,7 @@ def main():
             return
         saved=rt.save_model(itf,name,rt.MODEL_STORAGE_MEMORY,str(a.model),overwrite=True)
         if not saved:raise RuntimeError('Model upload failed: '+str(rt.get_last_error_code()))
-        config={'global':{'name':name,'data_type':rt.DTYPE_FLOAT16,'buf_num':1,
+        config={'global':{'name':name,'data_type':rt.DTYPE_FLOAT16,'buf_num':a.buffers,
                            'max_batch':1,'npu_mask':1},
                 'input':[{'method':rt.INPUT_FMT_BINARY,'std':1.,'mean':0.}],
                 'output':{'reorder':not a.client_reorder}}
@@ -117,12 +144,25 @@ def main():
         if not made:raise RuntimeError('Make instance failed: '+str(rt.get_last_error_code()))
         ok,engine=rt.connect_instance(itf,name)
         if not ok:raise RuntimeError('Connect instance failed')
+        report['buffers']=a.buffers
+        report['input_settle_ms']=a.input_settle_ms
+        if a.input_settle_ms:
+            original_set_input=engine._set_input
+            def set_input_then_wait(data):
+                result=original_set_input(data)
+                time.sleep(a.input_settle_ms/1000)
+                return result
+            engine._set_input=set_input_then_wait
         report['output_shapes']=engine.output_shape
         image=np.load(a.input) if a.input else np.zeros((256,416,3),np.uint8)
+        if image.ndim != 3 or image.dtype not in (np.dtype('uint8'),np.dtype('float32')) or not np.isfinite(image).all():
+            raise ValueError('Expected finite HWC pixels (uint8) or preprocessed features (float32)')
+        values = image.astype(np.float32)/255. if image.dtype == np.uint8 else image
+        report['input_values']='pixels_normalized_by_255' if image.dtype == np.uint8 else 'preprocessed_float32'
         times=[];outputs=[]
         for index in range(3):
             started=time.monotonic()
-            engine.process([[image[None].astype(np.float32)/255.]])
+            engine.process([[values[None]]])
             result=engine.get_result()
             raw=result['buf'].copy()
             if not raw.size or not np.isfinite(raw).all():raise RuntimeError('Empty/nonfinite NPU output')
@@ -144,16 +184,29 @@ def main():
                  'mean_absolute_error':float(np.mean(np.abs(diff))),
                  'relative_l2':float(np.linalg.norm(diff)/(np.linalg.norm(expected)+1e-9)),
                  'cosine':float(np.dot(raw,expected)/(np.linalg.norm(raw)*np.linalg.norm(expected)+1e-9))}
+        if a.memory_readback:
+            report['memory_readback']='instruction addresses only; validate against terminal API tensor before interpreting'
+            read_probe_activations(rt,a.model,a.output,'input')
         if a.black_reference:
-            engine.process([[np.zeros_like(image[None],dtype=np.float32)]])
-            black=engine.get_result()['buf'].copy()
-            if not np.isfinite(black).all():raise RuntimeError('Nonfinite black-input output')
-            np.save(a.output/'npu_black_output.npy',black)
             refs=np.load(a.black_reference)
             expected=np.concatenate([refs[f'head{i}'].transpose(0,2,3,1).reshape(-1)
                                      for i in range(len(refs.files))])
+            errors=[]
+            for index in range(a.zero_repeats):
+                engine.process([[np.zeros_like(values[None])]])
+                black=engine.get_result()['buf'].copy()
+                if not np.isfinite(black).all():raise RuntimeError('Nonfinite black-input output')
+                if black.shape!=expected.shape:raise RuntimeError('Zero-input GPU/NPU output size mismatch')
+                errors.append(float(np.linalg.norm(black-expected)/(np.linalg.norm(expected)+1e-9)))
+                if a.zero_repeats>1:
+                    np.save(a.output/f'npu_zero_iteration{index}.npy',black)
+            np.save(a.output/'npu_black_output.npy',black)
             report['black_comparison']={'relative_l2':float(np.linalg.norm(black-expected)/(np.linalg.norm(expected)+1e-9)),
                  'input_change_max_output_difference':float(np.max(np.abs(black-raw)))}
+            if a.zero_repeats>1:
+                report['zero_repeated_relative_l2']=errors
+            if a.memory_readback:
+                read_probe_activations(rt,a.model,a.output,'zero')
     except BaseException as error:
         report.update(success=False,error=str(error))
         raise
