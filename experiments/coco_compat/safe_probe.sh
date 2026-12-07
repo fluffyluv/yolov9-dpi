@@ -25,4 +25,4 @@ finish() {
 trap finish EXIT
 python3 "$SDK/tools/npu_boot_state.py" --sdk-root "$SDK" --invalidate
 sudo -n timeout -k 5s 180s "$TASK/venv/bin/python" -u "$TASK/host_probe.py" \
-  --firmware "$TASK/host_firmware" "${ARGS[@]}" --output "$TASK/${MODE}_result"
+  --firmware "$TASK/host_firmware" "${ARGS[@]}" --output "$TASK/${MODE}_result" --hard-exit-after-report

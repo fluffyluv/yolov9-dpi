@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import time
@@ -17,6 +18,8 @@ def main():
     p.add_argument('--reference',type=Path)
     p.add_argument('--black-reference',type=Path)
     p.add_argument('--output',type=Path,required=True)
+    p.add_argument('--hard-exit-after-report',action='store_true',
+                   help='Only inside the restoring wrapper: skip runtime destructor RPCs after report is durable')
     a=p.parse_args()
     import tachy_rt.core.functions as rt
     report={'firmware':str(a.firmware),'model':str(a.model),'host_mode':True,
@@ -91,6 +94,12 @@ def main():
     finally:
         (a.output/'report.json').write_text(json.dumps(report,indent=2,default=str))
         print('REPORT',json.dumps(report,default=str),flush=True)
+        if a.hard_exit_after_report:
+            # Native runtime object destructors can wait for another SPI RPC.
+            # The caller owns the unconditional full-board restore on exit.
+            import sys
+            sys.stdout.flush();sys.stderr.flush()
+            os._exit(0 if report['success'] else 1)
         # The caller resets the whole board back to its original firmware.
         # A second global-SPI teardown command can wait indefinitely after the
         # frame-split binary-input path; do not block the guaranteed restore.
