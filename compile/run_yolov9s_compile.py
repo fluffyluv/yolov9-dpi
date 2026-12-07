@@ -65,6 +65,18 @@ def main():
     p.add_argument('--util-dir',type=Path,required=True)
     a=p.parse_args();root=a.output.resolve();root.mkdir(parents=True,exist_ok=False)
     LAYERtoBLOCK.translate_logit_order=named_logits
+    # SDK find_bit_scale calls max() on the nonzero unique values. Empty
+    # residuals arise for all-zero padded routing channels and have zero levels.
+    # Limit this correction to this compiler process, never the shared SDK files.
+    from ddesigner_api.numpy.xwn import functions as xwnf
+    original_find=xwnf.find_bit_scale
+    zero_residuals=[]
+    def find_bit_scale(value):
+        if value.size and not np.any(value):
+            zero_residuals.append(list(value.shape))
+            return 0, 0., np.asarray([],dtype=value.dtype)
+        return original_find(value)
+    xwnf.find_bit_scale=find_bit_scale
     blocks={};reports={}
     for part in ('eval','comp'):
         path=root/(part+'.onnx')
@@ -84,6 +96,7 @@ def main():
             print('BLOCK_EQUIVALENCE_PASS',json.dumps(reports[part]['block_equivalence']),flush=True)
         else:
             tm.get_optimize_info(blocks['eval'].graph,blocks['eval'].buffer_size)
+            reports[part]['zero_residual_shapes']=zero_residuals
             tm.create_parameters();tm.create_instruction();tm.create_tachyrt_model()
         data=tdict();data['tachy_model']=tm;tsave(str(root/(part+'_block.tachy')),data)
         (root/'verification.json').write_text(json.dumps(reports,indent=2))
