@@ -12,6 +12,8 @@ from torch import nn
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--layers',type=int,required=True)
+    p.add_argument('--downsamples',type=int,default=5,
+                   help='Number of leading stride-2 layers, clipped to the prefix length')
     inputs=p.add_mutually_exclusive_group(required=True)
     inputs.add_argument('--input',type=Path)
     inputs.add_argument('--green',action='store_true',
@@ -19,15 +21,20 @@ def main():
     p.add_argument('--bias',type=float,default=1/64)
     p.add_argument('--size',type=int,nargs=2,metavar=('H','W'),default=(256,416))
     p.add_argument('--output',type=Path,required=True);a=p.parse_args()
-    if a.layers<5:raise ValueError('Need five fixed downsampling stages')
+    if a.layers<1 or a.downsamples<0:
+        p.error('Require at least one convolution and nonnegative downsampling count')
+    downsamples=min(a.layers,a.downsamples)
+    if downsamples>10:
+        p.error('Too many downsampling stages')
     h,w=a.size
-    if min(h,w)<32 or h%32 or w%32:
-        p.error('Both input dimensions must be multiples of 32')
+    divisor=2**downsamples
+    if min(h,w)<divisor or h%divisor or w%divisor:
+        p.error('Both input dimensions must be positive multiples of the downsampling factor')
     a.output.mkdir(parents=True,exist_ok=False);deploy=a.output/'deploy';deploy.mkdir()
     torch.set_num_threads(2);layers=[]
     for i in range(a.layers):
         c=3 if i==0 else 8
-        conv=nn.Conv2d(c,8,1,stride=2 if i<5 else 1,bias=True)
+        conv=nn.Conv2d(c,8,1,stride=2 if i<downsamples else 1,bias=True)
         with torch.no_grad():
             conv.weight.zero_();idx=torch.arange(min(c,8));conv.weight[idx,idx,0,0]=1.
             # Power-of-two bias gives every prefix a distinct fingerprint while
@@ -65,8 +72,9 @@ def main():
         np.savez(a.output/'gpu_black_reference.npz',head0=model(torch.zeros_like(x)).numpy())
     (a.output/'probe.json').write_text(json.dumps({'kind':'affine chain, not trained detector',
                   'bias_per_layer':a.bias,'convolutions':a.layers,
+                  'downsamples':downsamples,
                   'input_kind':'solid_green' if a.green else 'saved_rgb',
-                  'input':[1,3,h,w],'output':[1,8,h//32,w//32]},indent=2))
+                  'input':[1,3,h,w],'output':[1,8,h//divisor,w//divisor]},indent=2))
     print('PROBE_EXPORTED',a.output,flush=True)
 
 
