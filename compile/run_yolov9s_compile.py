@@ -65,6 +65,8 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--deploy',type=Path,required=True);p.add_argument('--output',type=Path,required=True)
     p.add_argument('--util-dir',type=Path,required=True)
+    p.add_argument('--split-stride-axes',action='store_true',
+                   help='Experimental height-first lowering of stride-2 Conv layers')
     a=p.parse_args();root=a.output.resolve();root.mkdir(parents=True,exist_ok=False)
     LAYERtoBLOCK.translate_logit_order=named_logits
     # SDK find_bit_scale calls max() on the nonzero unique values. Empty
@@ -81,8 +83,13 @@ def main():
     xwnf.find_bit_scale=find_bit_scale
     blocks={};reports={}
     for part in ('eval','comp'):
-        path=root/(part+'.onnx')
+        path=root/(part+('_before_split.onnx' if a.split_stride_axes else '.onnx'))
         reports[part]={'onnx_fixes':fix(a.deploy/(part+'.onnx'),path,nearest_kernel2=True)}
+        if a.split_stride_axes:
+            from lower_stride_axes import split_height_first
+            target=root/(part+'.onnx')
+            reports[part]['split_stride_axes']=split_height_first(path,target)
+            path=target
         # Lint runs as its normal CLI to preserve the SDK report and exit policy.
         import subprocess,sys
         subprocess.run([sys.executable,'-m','tachy_compiler.compiler.lint',str(path)],check=True)

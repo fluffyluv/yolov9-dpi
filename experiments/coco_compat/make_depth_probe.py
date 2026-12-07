@@ -14,6 +14,9 @@ def main():
     p.add_argument('--layers',type=int,required=True)
     p.add_argument('--downsamples',type=int,default=5,
                    help='Number of leading stride-2 layers, clipped to the prefix length')
+    p.add_argument('--split-stride-from',type=int,
+                   help='From this 1-based layer, express stride 2 as an exact pair of operations')
+    p.add_argument('--split-mode',choices=('pool','height-first','width-first'),default='pool')
     p.add_argument('--last-kernel',type=int,choices=(1,3),default=1,
                    help='Optionally probe a 3x3 terminal downsampling convolution')
     inputs=p.add_mutually_exclusive_group(required=True)
@@ -27,11 +30,17 @@ def main():
                    help='Background value for preprocessed eight-channel green feature input')
     p.add_argument('--tap-first',action='store_true',
                    help='Add a stride-1 identity consumer of the first convolution as a second output')
+    p.add_argument('--terminal-identity',action='store_true',
+                   help='Copy final activation through a stride-1 identity before exporting it')
     p.add_argument('--output',type=Path,required=True);a=p.parse_args()
     if a.layers<1 or a.downsamples<0:
         p.error('Require at least one convolution and nonnegative downsampling count')
     if a.tap_first and a.layers!=2:
         p.error('The first-layer tap requires a two-convolution probe')
+    if a.tap_first and a.terminal_identity:
+        p.error('Use the input tap and terminal copy in separate controls')
+    if a.split_stride_from is not None and not 1<=a.split_stride_from<=a.layers:
+        p.error('The first split stride must be within the convolution count')
     downsamples=min(a.layers,a.downsamples)
     if downsamples>10:
         p.error('Too many downsampling stages')
@@ -44,14 +53,30 @@ def main():
     for i in range(a.layers):
         c=a.channels if i==0 else 8
         k=a.last_kernel if i==a.layers-1 else 1
-        conv=nn.Conv2d(c,8,k,stride=2 if i<downsamples else 1,padding=k//2,bias=True)
+        split=i<downsamples and a.split_stride_from is not None and i+1>=a.split_stride_from
+        stride=2 if i<downsamples and not split else 1
+        if split and a.split_mode!='pool':
+            stride=(2,1) if a.split_mode=='height-first' else (1,2)
+        conv=nn.Conv2d(c,8,k,stride=stride,padding=k//2,bias=True)
         with torch.no_grad():
             conv.weight.zero_();idx=torch.arange(min(c,8))
             conv.weight[idx,idx,:,:]=1. if k==1 else 1/8
             # Power-of-two bias gives every prefix a distinct fingerprint while
             # staying exactly representable over the useful FP16 range.
             conv.bias.fill_(a.bias)
+        if split and a.split_mode=='pool':
+            conv=nn.Sequential(conv,nn.MaxPool2d(1,stride=2))
+        elif split:
+            picker=nn.Conv2d(8,8,1,stride=(stride[1],stride[0]),bias=False)
+            with torch.no_grad():
+                picker.weight.copy_(torch.eye(8)[:,:,None,None])
+            conv=nn.Sequential(conv,picker)
         layers.append(conv)
+    if a.terminal_identity:
+        copy=nn.Conv2d(8,8,1,bias=False)
+        with torch.no_grad():
+            copy.weight.copy_(torch.eye(8)[:,:,None,None])
+        layers.append(copy)
     class Tapped(nn.Module):
         def __init__(self):
             super().__init__()
@@ -107,8 +132,11 @@ def main():
     (a.output/'probe.json').write_text(json.dumps({'kind':'affine chain, not trained detector',
                   'bias_per_layer':a.bias,'convolutions':a.layers,
                   'downsamples':downsamples,
+                  'split_stride_from':a.split_stride_from,
+                  'split_mode':a.split_mode,
                   'last_kernel':a.last_kernel,
                   'first_layer_tap':a.tap_first,
+                  'terminal_identity':a.terminal_identity,
                   'input_kind':'solid_green' if a.green else 'saved_rgb',
                   'input':[1,a.channels,h,w],'output':[1,8,h//divisor,w//divisor]},indent=2))
     print('PROBE_EXPORTED',a.output,flush=True)

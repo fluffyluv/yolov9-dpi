@@ -2,6 +2,7 @@
 """Temporary official host-firmware inference probe. Caller must restore firmware."""
 import argparse
 import hashlib
+import importlib.metadata
 import json
 import os
 from pathlib import Path
@@ -106,11 +107,15 @@ def main():
     p.add_argument('--input',type=Path)
     p.add_argument('--reference',type=Path)
     p.add_argument('--black-reference',type=Path)
+    p.add_argument('--alternate-input',type=Path)
+    p.add_argument('--alternate-reference',type=Path)
     p.add_argument('--output',type=Path,required=True)
     p.add_argument('--client-reorder',action='store_true',
                    help='Receive raw FP16 and use the SDK Python reorder instead of native firmware reorder')
     p.add_argument('--direct-single-output',action='store_true',
                    help='Use the SDK debug command for a synthetic single-output graph')
+    p.add_argument('--dump-single-conv',action='store_true',
+                   help='Replay a small single Conv using the vendor layer debug command')
     p.add_argument('--fix-spi-last-chunk',action='store_true',
                    help='Use corrected SPI buffer slicing in this probe process')
     p.add_argument('--memory-readback',action='store_true',
@@ -118,12 +123,15 @@ def main():
     p.add_argument('--zero-repeats',type=int,choices=range(1,9),default=1)
     p.add_argument('--buffers',type=int,choices=range(1,6),default=1)
     p.add_argument('--input-settle-ms',type=int,choices=(0,50,200),default=0)
+    p.add_argument('--alternating-cycles',type=int,choices=range(9),default=0,
+                   help='Also alternate zero and supplied input, testing the first result after each change')
     p.add_argument('--hard-exit-after-report',action='store_true',
                    help='Only inside the restoring wrapper: skip runtime destructor RPCs after report is durable')
     a=p.parse_args()
     import tachy_rt.core.functions as rt
     report={'firmware':str(a.firmware),'model':str(a.model),'host_mode':True,
             'model_sha256':hashlib.sha256(a.model.read_bytes()).hexdigest(),
+            'runtime_version':importlib.metadata.version('tachy-rt'),
             'output_reorder':'python-client' if a.client_reorder else 'native-server',
             'standalone_ub_model_tested':False,'success':False}
     if a.fix_spi_last_chunk:
@@ -148,6 +156,22 @@ def main():
         (a.output/'device_status.json').write_text(json.dumps(info,indent=2,default=str))
         print('DEVICE_STATUS_OK',ok,flush=True)
         if not ok:raise RuntimeError('Host device status query failed')
+        if a.dump_single_conv:
+            from replay_dump_layer import read_fixture_binaries,replay_single_conv
+            if not a.input or not a.reference or not a.black_reference:
+                raise ValueError('Layer replay requires feature input and both references')
+            image=np.load(a.input)
+            if image.dtype != np.float32:
+                raise ValueError('Layer replay requires FP16-exact float32 features')
+            inp= np.load(a.reference)['head0'][0].transpose(1,2,0)
+            zero=np.load(a.black_reference)['head0'][0].transpose(1,2,0)
+            black=np.zeros_like(image)
+            frames=[('input0',image,inp),('input1',image,inp),('zero0',black,zero),
+                    ('zero1',black,zero),('input2',image,inp)]
+            inst,param=read_fixture_binaries(a.model)
+            report['layer_replay']=replay_single_conv(rt,inst,param,frames,a.output)
+            report['success']=True
+            return
         if a.direct_single_output:
             if not a.input or not a.reference:
                 raise ValueError('Direct diagnostic requires an input and reference')
@@ -228,6 +252,52 @@ def main():
                 report['zero_repeated_relative_l2']=errors
             if a.memory_readback:
                 read_probe_activations(rt,a.model,a.output,'zero')
+        if a.alternating_cycles:
+            # An official black-box model may not have public software logits.
+            # In that case alternating results are checked for history dependence
+            # against separate repeated-input observations, never for accuracy.
+            if a.reference and a.black_reference:
+                refs=np.load(a.reference)
+                sample_target=np.concatenate([refs[f'head{i}'].transpose(0,2,3,1).reshape(-1)
+                                              for i in range(len(refs.files))])
+                zero_target=expected
+                comparison_kind='software_reference'
+            elif not a.reference and not a.black_reference:
+                sample_target=outputs[-1]
+                zero_sample=np.zeros_like(values[None])
+                for _ in range(3):
+                    engine.process([[zero_sample]])
+                    zero_target=engine.get_result()['buf'].copy()
+                comparison_kind='repeated_input_anchor'
+            else:
+                raise ValueError('Alternating probe requires both reference files or neither')
+            sequence=[('sample',values[None],sample_target),('zero',np.zeros_like(values[None]),zero_target)]
+            if a.alternate_input or a.alternate_reference:
+                if not a.alternate_input or not a.alternate_reference:
+                    raise ValueError('Provide both the alternate input and its reference')
+                alternate=np.load(a.alternate_input)
+                if (alternate.shape!=image.shape or alternate.dtype!=image.dtype
+                        or not np.isfinite(alternate).all()):
+                    raise ValueError('Alternate input must match the primary input layout and dtype')
+                alt_values=alternate.astype(np.float32)/255 if alternate.dtype==np.uint8 else alternate
+                refs=np.load(a.alternate_reference)
+                alt_target=np.concatenate([refs[f'head{i}'].transpose(0,2,3,1).reshape(-1)
+                                           for i in range(len(refs.files))])
+                sequence=[('sample',values[None],sample_target),('alternate',alt_values[None],alt_target),
+                          ('zero',np.zeros_like(values[None]),zero_target)]
+            transitions=[]
+            for cycle in range(a.alternating_cycles):
+                for label,value,target in sequence:
+                    engine.process([[value]])
+                    data=engine.get_result()['buf'].copy()
+                    if data.shape!=target.shape or not np.isfinite(data).all():
+                        raise RuntimeError('Invalid alternating result')
+                    diff=data-target
+                    transitions.append({'cycle':cycle,'input':label,
+                        'max_absolute_error':float(np.max(np.abs(diff))),
+                        'different_elements':int(np.count_nonzero(diff))})
+                    np.save(a.output/f'transition_{cycle}_{label}.npy',data)
+            report['alternating']={'comparison_kind':comparison_kind,'frames':transitions}
     except BaseException as error:
         report.update(success=False,error=str(error))
         raise
