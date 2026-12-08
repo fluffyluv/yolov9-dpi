@@ -14,7 +14,10 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--basic',type=Path,required=True);p.add_argument('--opt',type=Path,required=True)
     p.add_argument('--input-image',type=Path,required=True);p.add_argument('--output',type=Path,required=True)
-    a=p.parse_args();a.output.mkdir(parents=True,exist_ok=False)
+    p.add_argument('--input-hw',type=int,nargs=2,metavar=('HEIGHT','WIDTH'),default=(256,416))
+    a=p.parse_args();ih,iw=a.input_hw
+    if any(x<32 or x%32 for x in (ih,iw)):p.error('Input dimensions must be multiples of 32')
+    a.output.mkdir(parents=True,exist_ok=False)
     sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'experiments/coco_compat'))
     from yolov9s_adapter import RawHeads,bake_xwn
     from lower_yolov9s_onnx import lower
@@ -28,7 +31,7 @@ def main():
     errors=[]
     with torch.no_grad():
         for seed in (0,1):
-            torch.manual_seed(seed);x=torch.rand(1,3,256,416)
+            torch.manual_seed(seed);x=torch.rand(1,3,ih,iw)
             for i,(ref,got) in enumerate(zip(RawHeads(opt)(x),RawHeads(verify)(x))):
                 torch.testing.assert_close(got,ref,rtol=1e-3,atol=1e-4)
                 errors.append({'seed':seed,'head':i,'max_absolute_error':float((got-ref).abs().max()),
@@ -42,12 +45,12 @@ def main():
         # constructed wrapper otherwise defaults to train and flips every BN
         # in its previously eval-mode child when the exporter returns.
         heads=verify_heads if label=='eval' else RawHeads(net).eval()
-        torch.onnx.export(heads,torch.zeros(1,3,256,416),str(original),opset_version=18,
+        torch.onnx.export(heads,torch.zeros(1,3,ih,iw),str(original),opset_version=18,
                           dynamo=False,input_names=['images'],output_names=names)
         lower(original,a.output/(label+'.onnx'))
-    im=cv2.imread(str(a.input_image));h,w=im.shape[:2];ratio=min(256/h,416/w)
-    rh,rw=round(h*ratio),round(w*ratio);top,left=round((256-rh)/2-.1),round((416-rw)/2-.1)
-    rgb=np.full((256,416,3),114,np.uint8);rgb[top:top+rh,left:left+rw]=cv2.resize(im,(rw,rh))[:,:,::-1]
+    im=cv2.imread(str(a.input_image));h,w=im.shape[:2];ratio=min(ih/h,iw/w)
+    rh,rw=round(h*ratio),round(w*ratio);top,left=round((ih-rh)/2-.1),round((iw-rw)/2-.1)
+    rgb=np.full((ih,iw,3),114,np.uint8);rgb[top:top+rh,left:left+rw]=cv2.resize(im,(rw,rh))[:,:,::-1]
     np.save(a.output/'input_rgb.npy',rgb)
     x=torch.from_numpy(rgb.transpose(2,0,1).copy()).unsqueeze(0).float()/255
     import onnxruntime as ort
@@ -67,7 +70,7 @@ def main():
                     'relative_l2':float(np.linalg.norm(got-expected)/(np.linalg.norm(expected)+1e-9))})
             np.savez(a.output/(name+'.npz'),**{f'head{i}':v for i,v in enumerate(ref)})
     (a.output/'decode.json').write_text(json.dumps({'names':['person','banner','chair','table_leg'],
-       'reg_max':16,'strides':[8,16,32],'raw_order':names,'input_hwc':[256,416,3],
+       'reg_max':16,'strides':[8,16,32],'raw_order':names,'input_hwc':[ih,iw,3],
        'validation_image':str(a.input_image),'confidence':.25,'nms_iou':.5},indent=2))
     (a.output/'verification.json').write_text(json.dumps({'source_basic':str(a.basic),'source_opt':str(a.opt),
        'bake':'exact PyTorch training transform, not NumPy approximation',

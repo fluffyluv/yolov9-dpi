@@ -39,13 +39,13 @@ def named_logits(self, order=None):
     return self
 
 
-def verify_blocks(tm, onnx_path):
+def verify_blocks(tm, onnx_path, input_hw):
     options=ort.SessionOptions();options.intra_op_num_threads=4
     session=ort.InferenceSession(str(onnx_path),options,providers=['CPUExecutionProvider'])
     inputs,layers,outputs=build(tm.graph,default_pad_order='up_left',default_pad_mode='dynamic')
     errors=[]
     for seed in (0,1):
-        x=np.random.default_rng(seed).random([1,3,256,416],dtype=np.float32)
+        x=np.random.default_rng(seed).random([1,3,*input_hw],dtype=np.float32)
         reference=session.run(OUTPUTS,{session.get_inputs()[0].name:x})
         feed_inputs(inputs,x.transpose(0,2,3,1));feed_layers(inputs,layers)
         actual=get_output(outputs,inputs,layers,crop=True)
@@ -67,7 +67,11 @@ def main():
     p.add_argument('--util-dir',type=Path,required=True)
     p.add_argument('--split-stride-axes',action='store_true',
                    help='Experimental height-first lowering of stride-2 Conv layers')
-    a=p.parse_args();root=a.output.resolve();root.mkdir(parents=True,exist_ok=False)
+    a=p.parse_args()
+    ih,iw,channels=json.loads((a.deploy/'decode.json').read_text())['input_hwc']
+    if channels!=3 or any(x<32 or x%32 for x in (ih,iw)):
+        raise ValueError('Expected a static RGB input with spatial dimensions divisible by 32')
+    root=a.output.resolve();root.mkdir(parents=True,exist_ok=False)
     LAYERtoBLOCK.translate_logit_order=named_logits
     # SDK find_bit_scale calls max() on the nonzero unique values. Empty
     # residuals arise for all-zero padded routing channels and have zero levels.
@@ -97,13 +101,13 @@ def main():
         # keep a global error gate as well as an elementwise absolute bound.
         layer=root/(part+'.tachy');convert(path,layer,atol=1e-3,relative_l2_limit=2e-5)
         model=tload(str(layer))['tachy_layer_model']
-        tm=TachyBlock(model,[1,256,416,3],default_pad_order='up_left',
+        tm=TachyBlock(model,[1,ih,iw,3],default_pad_order='up_left',
                       work_dir=str(root/(part+'_work')),
                       fc_out=str(a.util_dir/'fc.out'),block_4bit_out=str(a.util_dir/'block_4bit.out'))
         tm.create_blocks();blocks[part]=tm
         reports[part]['named_outputs']=tm.named_output_report
         if part=='eval':
-            reports[part]['block_equivalence']=verify_blocks(tm,path)
+            reports[part]['block_equivalence']=verify_blocks(tm,path,(ih,iw))
             print('BLOCK_EQUIVALENCE_PASS',json.dumps(reports[part]['block_equivalence']),flush=True)
         else:
             tm.get_optimize_info(blocks['eval'].graph,blocks['eval'].buffer_size)
