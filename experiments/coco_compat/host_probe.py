@@ -113,6 +113,8 @@ def main():
     p.add_argument('--alternate-input',type=Path)
     p.add_argument('--alternate-reference',type=Path)
     p.add_argument('--panel-manifest',type=Path)
+    p.add_argument('--tc5-stream-manifest',type=Path,
+                   help='Stream all fixed TC5 frames, storing only banner detections and Host timing')
     p.add_argument('--device-latency-hz',type=int,choices=(297,),
                    help='Run only the SDK device timing diagnostic at 297 MHz; no frame or camera')
     p.add_argument('--output',type=Path,required=True)
@@ -222,6 +224,11 @@ def main():
                 return result
             engine._set_input=set_input_then_wait
         report['output_shapes']=engine.output_shape
+        if a.tc5_stream_manifest:
+            from run_tc5_stream import run_tc5_stream
+            report['tc5_stream']=run_tc5_stream(engine,a.tc5_stream_manifest,a.output)
+            report['success']=True
+            return
         if a.panel_manifest:
             from run_reference_panel import run_panel
             report['reference_panel']=run_panel(engine,a.panel_manifest,a.output)
