@@ -49,6 +49,9 @@ def run_panel(engine, manifest_path, output):
     root=manifest_path.resolve().parent
     manifest=json.loads(manifest_path.read_text())
     frames=manifest['frames']
+    hw=tuple(manifest.get('input_hw',[256,416]))
+    if len(hw)!=2 or any(type(x) is not int or not 32<=x<=1024 or x%32 for x in hw):
+        raise ValueError('Invalid fixed input dimensions')
     if not 1<=len(frames)<=64:
         raise ValueError('Provide one to 64 stored frames')
     data={}
@@ -60,8 +63,8 @@ def run_panel(engine, manifest_path, output):
         if any(not p.is_relative_to(root) for p in (inp,ref)):
             raise ValueError('Panel input and reference must remain inside the manifest directory')
         pixels=np.load(inp)
-        if pixels.shape!=(256,416,3) or pixels.dtype!=np.uint8:
-            raise ValueError(f'{key}: expected uint8 RGB (256,416,3)')
+        if pixels.shape!=(*hw,3) or pixels.dtype!=np.uint8:
+            raise ValueError(f'{key}: expected uint8 RGB {(*hw,3)}')
         target=reference_flat(ref)
         if not target.size or not np.isfinite(target).all():
             raise ValueError(f'{key}: invalid software reference')
